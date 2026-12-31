@@ -21,7 +21,7 @@ plugins {
     alias(gradleLibs.plugins.compose.compiler)
     alias(gradleLibs.plugins.firebase.crashlytics)
     alias(gradleLibs.plugins.google.ksp)
-    alias(gradleLibs.plugins.google.services)
+    alias(gradleLibs.plugins.google.services) apply false
     alias(gradleLibs.plugins.kotlin.serialization)
 }
 
@@ -159,6 +159,9 @@ abstract class DanmakuReleaseClassVisitorFactory :
 
 val appVersion = AppConfiguration.resolveVersion(rootProject.projectDir)
 val googleServicesAvailable = AppConfiguration.isGoogleServicesAvailable(rootProject.projectDir)
+if (googleServicesAvailable) {
+    pluginManager.apply("com.google.gms.google-services")
+}
 
 val signingProp = file(project.rootProject.file("signing.properties"))
 
