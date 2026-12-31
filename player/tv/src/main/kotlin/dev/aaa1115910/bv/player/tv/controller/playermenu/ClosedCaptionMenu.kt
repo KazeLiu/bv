@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aaa1115910.biliapi.entity.video.Subtitle
 import dev.aaa1115910.bv.player.entity.LocalVideoPlayerConfigData
+import dev.aaa1115910.bv.player.entity.KAZE_SUBTITLE_ID
 import dev.aaa1115910.bv.player.entity.VideoPlayerClosedCaptionMenuItem
 import dev.aaa1115910.bv.player.tv.controller.LocalMenuFocusStateData
 import dev.aaa1115910.bv.player.tv.controller.MenuFocusState
@@ -64,10 +65,14 @@ fun ClosedCaptionMenuList(
         mutableStateOf(VideoPlayerClosedCaptionMenuItem.Switch)
     }
     val secondarySubtitleTracks = videoPlayerConfigData.availableSubtitleTracks.filter {
-        it.id == -1L || it.id != videoPlayerConfigData.currentSubtitleId
+        it.id != KAZE_SUBTITLE_ID && (it.id == -1L || it.id != videoPlayerConfigData.currentSubtitleId)
     }
     val visibleMenuItems = VideoPlayerClosedCaptionMenuItem.entries.filter {
-        videoPlayerConfigData.currentSubtitleId != -1L || !it.isSecondary
+        when (videoPlayerConfigData.currentSubtitleId) {
+            -1L -> !it.isSecondary
+            KAZE_SUBTITLE_ID -> it != VideoPlayerClosedCaptionMenuItem.SecondarySwitch
+            else -> true
+        }
     }
     val selectedClosedCaptionMenuItem = preferredClosedCaptionMenuItem.takeIf { it in visibleMenuItems }
         ?: visibleMenuItems.firstOrNull()

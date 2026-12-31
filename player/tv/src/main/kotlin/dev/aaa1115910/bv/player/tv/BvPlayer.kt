@@ -222,6 +222,7 @@ fun BvPlayer(
     onLiveRetry: () -> Unit = {},
     onRebufferingStarted: (positionMs: Long) -> Unit = {},
     onPlaybackResumed: () -> Unit = {},
+    onVodSeeked: () -> Unit = {},
     onDecoderOverloaded: (droppedFrames: Int, totalFrames: Int) -> Unit = { _, _ -> },
     onInfoVisibilityChanged: (Boolean) -> Unit = {},
     commentPanelVisible: Boolean = false,
@@ -1116,6 +1117,7 @@ fun BvPlayer(
         }
 
         override fun onSeeked(position: Long) {
+            if (!videoPlayerConfigData.isLive) onVodSeeked()
             logger.info { "onSeeked: ${position.formatHourMinSec()}" }
             seekRebufferingGuard.onSeekCompleted(position)
             val hasExplicitUserSeek = pendingSeekDanmakuPosition >= 0L

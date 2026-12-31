@@ -22,6 +22,8 @@ import androidx.tv.material3.MaterialTheme
 import dev.aaa1115910.bv.entity.PlayerType
 import androidx.tv.material3.Text
 import dev.aaa1115910.bv.R
+import dev.aaa1115910.bv.kaze.KazeSettings
+import dev.aaa1115910.bv.kaze.KazeSettingsDialog
 import dev.aaa1115910.bv.player.entity.Audio
 import dev.aaa1115910.bv.player.entity.DanmakuSpeedMode
 import dev.aaa1115910.bv.player.entity.PlayerBottomProgressBarColor
@@ -72,6 +74,9 @@ fun PlayerSetting(
     var debugDanmakuMaskDownsample180p by remember { mutableStateOf(Prefs.debugDanmakuMaskDownsample180p) }
     var normalizeLoudness by remember { mutableStateOf(Prefs.normalizeVodLoudness) }
     var subtitleSmartDisplay by remember { mutableStateOf(Prefs.subtitleSmartDisplay) }
+    var kazeOpen by remember { mutableStateOf(false) }
+    val kazeSummary = remember(kazeOpen) { KazeSettings(context).summary }
+    if (kazeOpen) KazeSettingsDialog { kazeOpen = false }
     var playerExitWhenAllIsPlayed by remember { mutableStateOf(Prefs.playerExitWhenAllIsPlayed) }
     var playerLoadNextAction by remember { mutableStateOf(Prefs.playerLoadNextAction) }
     var playerDefaultStartPosition by remember { mutableStateOf(Prefs.playerDefaultStartPosition) }
@@ -360,6 +365,12 @@ fun PlayerSetting(
                         normalizeLoudness = it
                         Prefs.normalizeVodLoudness = it
                     }
+                )
+            }
+            item {
+                SettingListItem(
+                    title = "风语实时字幕", supportText = kazeSummary,
+                    onClick = { kazeOpen = true }
                 )
             }
             item {

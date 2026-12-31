@@ -127,6 +127,12 @@ import dev.aaa1115910.bv.util.DanmakuSmartFilterPolicy
 import dev.aaa1115910.bv.util.DeviceUtil
 import dev.aaa1115910.bv.util.MergedDanmakuEntry
 import dev.aaa1115910.bv.util.MutedSubtitlePolicy
+import dev.aaa1115910.bv.util.isChinese
+import dev.aaa1115910.bv.kaze.KazeSettings
+import dev.aaa1115910.bv.kaze.SharedVodAudio
+import dev.aaa1115910.bv.kaze.VodCaptions
+import dev.aaa1115910.bv.player.entity.KAZE_SUBTITLE_ID
+import dev.aaa1115910.bv.player.entity.KAZE_ORIGINAL_ID
 import dev.aaa1115910.bv.util.NetworkUtil
 import dev.aaa1115910.bv.util.MediaQualitySelector
 import dev.aaa1115910.bv.util.selectAudioTrack
@@ -406,6 +412,7 @@ class VideoPlayerV3ViewModel(
         val playbackSessionToken: Long,
         /** 与地址对应的 DASH 描述（含 sidx 范围），仅需要它的内核（VLC 4）会用到 */
         val dashStreamInfo: DashStreamInfo? = null,
+        val sharedAudio: SharedVodAudio? = null,
     )
 
     private data class DlnaSourceSnapshot(
@@ -494,6 +501,7 @@ class VideoPlayerV3ViewModel(
         logger.fInfo { "VideoPlayerV3ViewModel onCleared" }
 
         saveSubtitleSmartDisplayPreferenceIfNeeded()
+        releaseKazeSource()
         invalidatePreparedAutoPlayTarget()
         cancelVodPlayUrlAutoRefresh()
 
@@ -637,6 +645,11 @@ class VideoPlayerV3ViewModel(
     private var currentSecondarySubtitleLoadToken = 0L
     private val mutedSubtitlePolicy = MutedSubtitlePolicy()
     private var subtitleMetadataCid = -1L
+    private var kazeSettings: KazeSettings? = null
+    private var kazeAudio: SharedVodAudio? = null
+    private var kazeJob: Job? = null
+    private var kazeCaptions: VodCaptions? = null
+    private var kazeTrackId: Int? = null
 
     var currentPlayMode by mutableStateOf(settings.defaultPlayMode)
 
@@ -1094,6 +1107,10 @@ class VideoPlayerV3ViewModel(
         vodSourceTransitionPending = false
     }
 
+    fun onVodSeeked() {
+        kazeCaptions?.onSeeked()
+    }
+
     /**
      * 播放器报告解码/渲染跟不上（连续多个窗口丢帧过半）。与网络缓冲不同，换 CDN 无济于事，
      * 直接建议降低清晰度；复用缓冲恢复的提示与切换流程。
@@ -1455,6 +1472,9 @@ class VideoPlayerV3ViewModel(
             vodPlaybackSessionToken == 0L && manualVodPlaybackRequested
         vodLoadJob?.cancel()
         val playbackSessionToken = beginVodPlaybackSession()
+        if (!useOfflinePlaybackSource) {
+            kazeSettings = KazeSettings(BVApp.context).takeIf { it.enabled }
+        }
         sponsorSegmentsJob?.cancel()
         sponsorSegments = emptyList()
         currentSponsorSegment = null
@@ -1474,7 +1494,7 @@ class VideoPlayerV3ViewModel(
         hasResolvedVodStartPosition = true
         resolvedVodStartPositionSessionToken = playbackSessionToken
         val videoChanged = currentAid != avid || currentCid != cid
-        val lastPlayEnabledSubtitle = currentSubtitleId != -1L
+        val lastPlayEnabledSubtitle = currentSubtitleId != -1L && currentSubtitleId != KAZE_SUBTITLE_ID
         if (videoChanged || useOfflinePlaybackSource) {
             resetVodBufferRecovery()
         }
@@ -1916,13 +1936,22 @@ class VideoPlayerV3ViewModel(
     ) {
         if (!isVodPlaybackSessionActive(playbackSource.playbackSessionToken)) return
 
-        val player = videoPlayer ?: return
+        val player = videoPlayer ?: run {
+            playbackSource.sharedAudio?.dispose()
+            return
+        }
+        val previousAudio = kazeAudio
+        kazeAudio = playbackSource.sharedAudio
+        if (previousAudio !== kazeAudio) {
+            kazeJob?.cancel()
+            previousAudio?.dispose()
+        }
         // Initial and manual loads request playback. A refresh of the same session preserves pause.
         val shouldPlay = startWhenReady || preparedVodSessionToken != playbackSource.playbackSessionToken ||
             player.isPlaying || player.isBuffering
         vodSourceTransitionPending = true
-        logger.info { "Video url: ${playbackSource.videoUrl}" }
-        logger.info { "Audio url: ${playbackSource.audioUrl}" }
+        logger.info { "Video host: ${playbackSource.videoUrl?.toMediaLocationLog()}" }
+        logger.info { "Audio host: ${playbackSource.audioUrl?.toMediaLocationLog()}" }
         player.playUrl(playbackSource.videoUrl, playbackSource.audioUrl, playbackSource.loudnessGainDb)
         // playUrl 会清掉上一份描述，必须在其后设置
         player.setDashStreamInfo(playbackSource.dashStreamInfo)
@@ -1936,6 +1965,7 @@ class VideoPlayerV3ViewModel(
         preparedVodSessionToken = playbackSource.playbackSessionToken
         if (shouldPlay) player.start() else player.pause()
         showBuffering = shouldPlay
+        if (currentSubtitleId == KAZE_SUBTITLE_ID) startKaze()
     }
 
     private suspend fun updateViewPoints(
@@ -2833,58 +2863,70 @@ class VideoPlayerV3ViewModel(
 
         val playUrlExpiresAt = pickEarliestUrlExpiryEpochMs(videoUrl, audioUrl)
 
-        // 需要完整 DASH 描述的内核（VLC 4）：用最终选定的地址组装，接口没给 sidx 范围就探测一次文件头
-        val dashStreamInfo = if (
-            !audioOnlyMode && muxedVideo == null && selectedVideoItem != null &&
-            videoUrl != null && videoPlayer?.prefersDashManifest == true
-        ) {
-            resolveDashStreamInfo(
-                video = selectedVideoItem,
-                videoUrl = videoUrl,
-                audio = audioItem,
-                audioUrl = audioUrl,
-                durationMs = playData?.timeLength ?: 0L,
-            )
-        } else {
-            null
-        }
+        val shared = if (kazeSettings != null && muxedVideo == null && audioItem != null &&
+            audioUrl != null && !currentPlaybackOffline && !isLive
+        ) openSharedAudio(videoUrl, audioUrl) else null
+        var adopted = false
+        try {
+            val playbackAudioUrl = shared?.url ?: audioUrl
 
-        withContext(Dispatchers.Main) {
-            if (!isVodPlaybackSessionActive(playbackSessionToken)) return@withContext
-            currentPlaybackMediaMode = effectiveMediaMode
-            currentVideoHeight = selectedVideoItem?.height ?: 0
-            currentVideoWidth = selectedVideoItem?.width ?: 0
-            val historyPositionMs = lastPlayed
-                .takeIf {
-                    it > 0 &&
-                        settings.playerDefaultStartPosition == PlayerDefaultStartPosition.History
+            // VLC 4 的音频索引和 MPD 必须与播放使用同一个缓存地址。
+            val dashStreamInfo = if (
+                !audioOnlyMode && muxedVideo == null && selectedVideoItem != null &&
+                videoUrl != null && videoPlayer?.prefersDashManifest == true
+            ) {
+                resolveDashStreamInfo(
+                    video = selectedVideoItem,
+                    videoUrl = videoUrl,
+                    audio = audioItem,
+                    audioUrl = playbackAudioUrl,
+                    durationMs = playData?.timeLength ?: 0L,
+                )
+            } else null
+
+            withContext(Dispatchers.Main) {
+                ensureVodPlaybackSessionActive(playbackSessionToken)
+                currentPlaybackMediaMode = effectiveMediaMode
+                currentVideoHeight = selectedVideoItem?.height ?: 0
+                currentVideoWidth = selectedVideoItem?.width ?: 0
+                val historyPositionMs = lastPlayed.takeIf {
+                    it > 0 && settings.playerDefaultStartPosition == PlayerDefaultStartPosition.History
+                }?.toLong()
+                val startPositionMs = resolveVodPlaybackStartPositionMs(
+                    explicitPositionMs = initialSeekPositionMs,
+                    historyPositionMs = historyPositionMs,
+                    durationMs = playData?.timeLength ?: 0L
+                )
+                resolvedVodStartPositionMs = startPositionMs
+                hasResolvedVodStartPosition = true
+                resolvedVodStartPositionSessionToken = playbackSessionToken
+                val playbackSource = PendingVodPlaybackSource(
+                    loudnessGainDb = if (Prefs.normalizeVodLoudness) playData?.loudness?.gainDb ?: 0.0 else 0.0,
+                    videoUrl = videoUrl,
+                    audioUrl = playbackAudioUrl,
+                    startPositionMs = startPositionMs,
+                    playbackSessionToken = playbackSessionToken,
+                    dashStreamInfo = dashStreamInfo,
+                    sharedAudio = shared,
+                )
+                if (kazeTrackId != audioItem?.codecId) {
+                    kazeCaptions = null
+                    kazeTrackId = audioItem?.codecId
                 }
-                ?.toLong()
-            val startPositionMs = resolveVodPlaybackStartPositionMs(
-                explicitPositionMs = initialSeekPositionMs,
-                historyPositionMs = historyPositionMs,
-                durationMs = playData?.timeLength ?: 0L
-            )
-            resolvedVodStartPositionMs = startPositionMs
-            hasResolvedVodStartPosition = true
-            resolvedVodStartPositionSessionToken = playbackSessionToken
-            val playbackSource = PendingVodPlaybackSource(
-                loudnessGainDb = if (Prefs.normalizeVodLoudness) playData?.loudness?.gainDb ?: 0.0 else 0.0,
-                videoUrl = videoUrl,
-                audioUrl = audioUrl,
-                startPositionMs = startPositionMs,
-                playbackSessionToken = playbackSessionToken,
-                dashStreamInfo = dashStreamInfo,
-            )
-            if (!settings.autoPlay && !manualVodPlaybackRequested) {
-                logger.info { "Defer vod playback prepare until manual play" }
-                pendingVodPlaybackSource = playbackSource
-                showBuffering = false
-                return@withContext
-            }
+                pendingVodPlaybackSource?.sharedAudio?.dispose()
+                adopted = true
+                if (!settings.autoPlay && !manualVodPlaybackRequested) {
+                    logger.info { "Defer vod playback prepare until manual play" }
+                    pendingVodPlaybackSource = playbackSource
+                    showBuffering = false
+                    return@withContext
+                }
 
-            pendingVodPlaybackSource = null
-            applyVodPlaybackSource(playbackSource)
+                pendingVodPlaybackSource = null
+                applyVodPlaybackSource(playbackSource)
+            }
+        } finally {
+            if (!adopted) shared?.dispose()
         }
 
         if (playUrlExpiresAt > 0L) {
@@ -2892,6 +2934,28 @@ class VideoPlayerV3ViewModel(
         } else {
             cancelVodPlayUrlAutoRefresh()
             logger.fWarn { "Skip vod URL auto refresh because no deadline/expires was parsed" }
+        }
+    }
+
+    private suspend fun openSharedAudio(videoUrl: String?, audioUrl: String): SharedVodAudio? {
+        val referer = PlaybackRequestHeaders.refererFor(
+            BVApp.context.getString(R.string.video_player_referer), videoUrl, audioUrl
+        )
+        val userAgent = when (settings.apiType) {
+            ApiType.Web -> BiliApiConstants.USER_AGENT_WEB
+            ApiType.App -> BiliApiConstants.USER_AGENT_APP
+        }
+        val audio = SharedVodAudio(audioUrl, referer, userAgent)
+        return try {
+            audio.open(BVApp.context.cacheDir)
+            audio
+        } catch (e: CancellationException) {
+            audio.dispose()
+            throw e
+        } catch (e: Exception) {
+            audio.dispose()
+            logger.fWarn { "风语共享音轨不可用，继续直连播放：${e.javaClass.simpleName}" }
+            null
         }
     }
 
@@ -4306,6 +4370,83 @@ class VideoPlayerV3ViewModel(
         currentSponsorSegment = null
     }
 
+    private fun releaseKazeSource() {
+        kazeJob?.cancel()
+        kazeJob = null
+        kazeAudio?.dispose()
+        pendingVodPlaybackSource?.sharedAudio?.dispose()
+        kazeAudio = null
+        kazeCaptions = null
+        kazeSettings = null
+        kazeTrackId = null
+        if (currentSubtitleId == KAZE_SUBTITLE_ID) {
+            clearSubtitleState(SubtitleSlot.Primary, invalidateRequest = true)
+            clearSubtitleState(SubtitleSlot.Secondary, invalidateRequest = true)
+        }
+        availableSubtitle.removeAll { it.id == KAZE_SUBTITLE_ID }
+    }
+
+    private fun addKazeTrack() {
+        if (kazeSettings == null) return
+        if (availableSubtitle.isEmpty()) {
+            availableSubtitle.add(Subtitle(-1L, "", "关闭", "", SubtitleType.CC, SubtitleAiType.Normal, SubtitleAiStatus.None))
+        }
+        availableSubtitle.add(
+            Subtitle(KAZE_SUBTITLE_ID, "kaze", "风语实时字幕", "", SubtitleType.AI,
+                SubtitleAiType.Normal, SubtitleAiStatus.None)
+        )
+    }
+
+    private fun kazeStatus(message: String) {
+        val index = availableSubtitle.indexOfFirst { it.id == KAZE_SUBTITLE_ID }
+        if (index < 0) return
+        val label = if (message.isEmpty()) "风语实时字幕" else "风语 · $message"
+        availableSubtitle[index] = availableSubtitle[index].copy(langDoc = label)
+    }
+
+    private fun selectKaze() {
+        clearSubtitleState(SubtitleSlot.Primary, invalidateRequest = true)
+        clearSubtitleState(SubtitleSlot.Secondary, invalidateRequest = true)
+        currentSubtitleId = KAZE_SUBTITLE_ID
+        currentSubtitleType = SubtitleType.AI
+        if (preparedVodSessionToken == vodPlaybackSessionToken) startKaze()
+    }
+
+    private fun kazeFailed(message: String) {
+        clearSubtitleState(SubtitleSlot.Primary, invalidateRequest = true)
+        clearSubtitleState(SubtitleSlot.Secondary, invalidateRequest = true)
+        kazeStatus("重试")
+        android.widget.Toast.makeText(BVApp.context, "风语：$message", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun startKaze() {
+        kazeJob?.cancel()
+        val audio = kazeAudio ?: return kazeFailed("当前音轨无法共享，请使用独立 DASH 音轨")
+        val player = videoPlayer ?: return
+        val options = kazeSettings?.options() ?: return
+        options.problem()?.let { return kazeFailed(it) }
+        val captions = kazeCaptions ?: VodCaptions(options, display = { primary, secondary ->
+            currentSubtitleData.swapList(listOfNotNull(primary))
+            currentSecondarySubtitleData.swapList(listOfNotNull(secondary))
+            currentSecondarySubtitleId = if (secondary == null) -1L else KAZE_ORIGINAL_ID
+        }, status = ::kazeStatus).also { kazeCaptions = it }
+        kazeStatus("等待播放")
+        currentSubtitleData.clear()
+        currentSecondarySubtitleData.clear()
+        kazeJob = viewModelScope.launch {
+            try {
+                captions.run(audio, player)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isActive || audio !== kazeAudio || currentSubtitleId != KAZE_SUBTITLE_ID) return@launch
+                logger.fWarn { "风语字幕已停止：${e.javaClass.simpleName}" }
+                val reason = (e as? java.io.IOException)?.message?.takeIf { it.length < 64 }
+                kazeFailed(reason ?: "无法解码音轨或处理服务端响应")
+            }
+        }
+    }
+
     private fun nextSubtitleLoadToken(slot: SubtitleSlot): Long {
         return when (slot) {
             SubtitleSlot.Primary -> {
@@ -4411,7 +4552,14 @@ class VideoPlayerV3ViewModel(
                 availableSubtitle.addAll(subtitleData)
                 availableSubtitle.sortBy { it.id }
                 subtitleMetadataCid = cid
-                enableMutedSubtitleIfAvailable()
+                addKazeTrack()
+                if (kazeSettings?.auto == true && subtitleData.none {
+                        it.id != -1L && it.url.isNotBlank() && it.isChinese()
+                    }) {
+                    selectKaze()
+                } else {
+                    enableMutedSubtitleIfAvailable()
+                }
                 true
             }
             if (!applied) return false
@@ -4421,6 +4569,11 @@ class VideoPlayerV3ViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            withContext(Dispatchers.Main) {
+                if (isVodPlaybackSessionActive(playbackSessionToken) && currentCid == cid && availableSubtitle.isEmpty()) {
+                    addKazeTrack()
+                }
+            }
             addLogs("获取字幕失败：${error.localizedMessage}")
             logger.fWarn { "Update subtitle failed: ${error.stackTraceToString()}" }
             false
@@ -4447,7 +4600,7 @@ class VideoPlayerV3ViewModel(
             logger.info { "availableSubtitle: ${availableSubtitle.toList()}" }
             loadSubtitle(
                 availableSubtitle
-                    .firstOrNull { it.id != -1L }?.id
+                    .firstOrNull { it.id != -1L && it.id != KAZE_SUBTITLE_ID }?.id
                     ?: throw IllegalStateException("No available subtitle")
             )
         }.onFailure {
@@ -4456,7 +4609,8 @@ class VideoPlayerV3ViewModel(
     }
 
     fun saveSubtitleSmartDisplayPreferenceIfNeeded() {
-        if (!settings.subtitleSmartDisplay || isLive || upId <= 0L || currentSubtitleId == -1L) {
+        if (!settings.subtitleSmartDisplay || isLive || upId <= 0L || currentSubtitleId == -1L ||
+            currentSubtitleId == KAZE_SUBTITLE_ID) {
             return
         }
 
@@ -4473,12 +4627,12 @@ class VideoPlayerV3ViewModel(
     }
 
     private fun enableSmartSubtitleIfAvailable(fallbackToFirstSubtitle: Boolean) {
-        if (!settings.subtitleSmartDisplay || isLive) return
+        if (!settings.subtitleSmartDisplay || isLive || currentSubtitleId == KAZE_SUBTITLE_ID) return
 
         val preferredSubtitle = Prefs.getSubtitleLanguagePreference(upId)
             ?.let { preference ->
                 availableSubtitle
-                    .filter { it.id != -1L }
+                    .filter { it.id != -1L && it.id != KAZE_SUBTITLE_ID }
                     .firstOrNull { it.matchesLanguagePreference(preference) }
             }
 
@@ -4592,10 +4746,21 @@ class VideoPlayerV3ViewModel(
 
     fun loadSubtitle(id: Long) {
         mutedSubtitlePolicy.onManualSelection()
+        if (id == KAZE_SUBTITLE_ID) {
+            if (kazeSettings != null) selectKaze()
+            return
+        }
+        if (currentSubtitleId == KAZE_SUBTITLE_ID) {
+            kazeJob?.cancel()
+            kazeStatus("")
+            clearSubtitleState(SubtitleSlot.Primary, invalidateRequest = true)
+            clearSubtitleState(SubtitleSlot.Secondary, invalidateRequest = true)
+        }
         loadSubtitle(SubtitleSlot.Primary, id)
     }
 
     fun loadSecondarySubtitle(id: Long) {
+        if (currentSubtitleId == KAZE_SUBTITLE_ID || id == KAZE_SUBTITLE_ID) return
         mutedSubtitlePolicy.onManualSelection()
         loadSubtitle(SubtitleSlot.Secondary, id)
     }
@@ -4886,6 +5051,7 @@ class VideoPlayerV3ViewModel(
     }
 
     private fun beginVodPlaybackSession(): Long {
+        releaseKazeSource()
         val playbackSessionToken = advanceVodPlaybackSession()
         if (
             pendingGeetestVerification != null ||

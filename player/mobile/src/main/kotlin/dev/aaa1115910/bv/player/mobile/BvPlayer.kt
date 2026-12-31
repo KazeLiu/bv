@@ -159,6 +159,7 @@ fun BvPlayer(
     onRebufferingStarted: (positionMs: Long) -> Unit = {},
     /** 播放真正恢复：上层据此结束“正在切源”状态 */
     onPlaybackResumed: () -> Unit = {},
+    onVodSeeked: () -> Unit = {},
     /** 内核报告解码/渲染跟不上（窗口内丢帧过半） */
     onDecoderOverloaded: (droppedFrames: Int, totalFrames: Int) -> Unit = { _, _ -> },
     videoPlayer: AbstractVideoPlayer,
@@ -612,6 +613,10 @@ fun BvPlayer(
             logger.info { "onIdle" }
             mDanmakuPlayer?.pause()
             isPlaying = false
+        }
+
+        override fun onSeeked(position: Long) {
+            if (!isLive) onVodSeeked()
         }
 
         override fun onSeekBack(seekBackIncrementMs: Long) {

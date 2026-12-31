@@ -308,7 +308,7 @@ fun ControllerBottomBar(
     val danmakuIconId =
         if (showDanmaku) R.drawable.ic_danmaku_on else R.drawable.ic_danmaku_hide
     val subtitleIconId =
-        if (currentSubtitleId > 0) R.drawable.ic_subtitle_on else R.drawable.ic_subtitle_off
+        if (currentSubtitleId != -1L) R.drawable.ic_subtitle_on else R.drawable.ic_subtitle_off
     val hasSubtitles = availableSubtitleTracks.isNotEmpty()
     val availableLiveLines = videoPlayerConfigData.availableLiveLines
     val currentLiveLineButtonText = availableLiveLines
@@ -371,7 +371,7 @@ fun ControllerBottomBar(
                     targetSubtitle?.let { onSubtitleChange(it.id) }
                 },
                 visible = hasSubtitles,
-                selected = currentSubtitleId > 0
+                selected = currentSubtitleId != -1L
             ),
             ControlButton(
                 id = "loop",

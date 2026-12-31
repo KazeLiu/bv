@@ -1073,6 +1073,7 @@ fun VideoPlayerScreen(
                             onSendHeartbeat = playerViewModel::uploadHistory,
                             onRebufferingStarted = playerViewModel::onVodRebufferingStarted,
                             onPlaybackResumed = playerViewModel::onVodPlaybackResumed,
+                            onVodSeeked = playerViewModel::onVodSeeked,
                             onDecoderOverloaded = playerViewModel::onVodDecoderOverloaded,
                             onLoadNewVideo = { videoListItem ->
                                 logger.fInfo { "on load new video: $videoListItem" }

@@ -117,6 +117,10 @@ data class VideoPlayerStateData(
     val canPause: Boolean get() = isPlaying || isBuffering
 }
 
+// Local tracks do not have a BCC URL. -1 remains the existing "off" selection.
+const val KAZE_SUBTITLE_ID = -2L
+const val KAZE_ORIGINAL_ID = -3L
+
 data class VideoPlayerConfigData(
     val availableResolutions: List<Resolution> = emptyList(),
     val availableVideoCodec: List<VideoCodec> = emptyList(),

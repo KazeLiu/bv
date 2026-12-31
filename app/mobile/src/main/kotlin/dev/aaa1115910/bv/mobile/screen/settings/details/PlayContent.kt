@@ -11,6 +11,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
@@ -19,6 +23,9 @@ import dev.aaa1115910.bv.R
 import dev.aaa1115910.bv.mobile.activities.VideoDetailHistory
 import dev.aaa1115910.bv.mobile.component.preferences.items.radioPreference
 import dev.aaa1115910.bv.mobile.component.preferences.items.switchPreference
+import dev.aaa1115910.bv.mobile.component.preferences.items.textPreference
+import dev.aaa1115910.bv.kaze.KazeSettings
+import dev.aaa1115910.bv.kaze.KazeSettingsDialog
 import dev.aaa1115910.bv.mobile.component.preferences.preferenceGroups
 import dev.aaa1115910.bv.mobile.settings.MobilePrefKeys
 import dev.aaa1115910.bv.mobile.theme.BVMobileTheme
@@ -37,6 +44,9 @@ fun PlayContent(
     val user = if (LocalInspectionMode.current) null else getKoin().get<UserRepository>()
     val accountId = user?.uid?.takeIf { user.isLogin && it > 0 }
     val danmakuSmartFilterSupported = DanmakuSmartFilterPolicy.isSupported()
+    var kazeOpen by remember { mutableStateOf(false) }
+    val kazeSummary = remember(kazeOpen) { KazeSettings(context).summary }
+    if (kazeOpen) KazeSettingsDialog { kazeOpen = false }
 
     LazyColumn(
         modifier = modifier,
@@ -102,6 +112,10 @@ fun PlayContent(
                 )
             },
             "字幕" to {
+                textPreference(
+                    title = "风语实时字幕", summary = kazeSummary,
+                    icon = null, onClick = { kazeOpen = true }
+                )
                 switchPreference(
                     title = "静音时自动显示字幕",
                     summary = "媒体音量为零或静音时自动开启字幕，适用于小窗和全屏",

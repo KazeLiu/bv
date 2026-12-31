@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.aaa1115910.bv.player.entity.LocalVideoPlayerConfigData
+import dev.aaa1115910.bv.player.entity.KAZE_SUBTITLE_ID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,7 +42,10 @@ fun SubtitleMenu(
 ) {
     val config = LocalVideoPlayerConfigData.current
     var secondarySlot by rememberSaveable { mutableStateOf(false) }
-    val subtitles = config.availableSubtitleTracks.filter { it.id != -1L && it.url.isNotBlank() }
+    val kaze = config.currentSubtitleId == KAZE_SUBTITLE_ID
+    val subtitles = config.availableSubtitleTracks.filter {
+        it.id != -1L && (it.url.isNotBlank() || (!secondarySlot && it.id == KAZE_SUBTITLE_ID))
+    }
     val selectedId = if (secondarySlot) config.currentSecondarySubtitleId else config.currentSubtitleId
     val enabled = !secondarySlot || config.currentSubtitleId != -1L
     val onSelect = if (secondarySlot) onChangeSecondarySubtitle else onChangeSubtitle
@@ -69,11 +73,14 @@ fun SubtitleMenu(
                     FilterChip(selected = !secondarySlot, onClick = { secondarySlot = false }, label = { Text("主字幕") })
                     FilterChip(selected = secondarySlot, onClick = { secondarySlot = true }, label = { Text("副字幕") })
                 }
-                val primaryName = subtitles.find { it.id == config.currentSubtitleId }?.langDoc ?: "关闭"
+                val primaryName = config.availableSubtitleTracks.find { it.id == config.currentSubtitleId }?.langDoc ?: "关闭"
                 val secondaryName = subtitles.find { it.id == config.currentSecondarySubtitleId }?.langDoc ?: "关闭"
-                Text("主字幕：$primaryName\n副字幕：$secondaryName", modifier = Modifier.padding(vertical = 8.dp))
+                Text(if (kaze) primaryName else "主字幕：$primaryName\n副字幕：$secondaryName",
+                    modifier = Modifier.padding(vertical = 8.dp))
             }
-            if (subtitles.isEmpty()) {
+            if (kaze && secondarySlot) {
+                item { Text("双语显示由「播放设置 → 风语实时字幕」控制") }
+            } else if (subtitles.isEmpty()) {
                 item { Text("当前视频暂无可用字幕", modifier = Modifier.padding(vertical = 12.dp)) }
             } else {
                 if (!enabled) {

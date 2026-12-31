@@ -845,6 +845,7 @@ fun VideoPlayerV3Screen(
                 },
                 onRebufferingStarted = playerViewModel::onVodRebufferingStarted,
                 onPlaybackResumed = playerViewModel::onVodPlaybackResumed,
+                onVodSeeked = playerViewModel::onVodSeeked,
                 onDecoderOverloaded = playerViewModel::onVodDecoderOverloaded,
                 commentPanelVisible = showCommentPanel,
                 hideControllerOnCommentPanelOpen = commentSplitScreenEnabled,

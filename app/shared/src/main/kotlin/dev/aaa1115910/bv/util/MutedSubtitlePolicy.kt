@@ -52,7 +52,7 @@ internal fun List<Subtitle>.preferredSubtitleForMutedPlayback(): Subtitle? {
 private fun Subtitle.isAi(): Boolean =
     type == SubtitleType.AI || lang.startsWith("ai-", ignoreCase = true)
 
-private fun Subtitle.isChinese(): Boolean {
+internal fun Subtitle.isChinese(): Boolean {
     val code = lang.lowercase(Locale.ROOT).removePrefix("ai-")
     return code == "zh" || code.startsWith("zh-") || code.startsWith("zh_") ||
         lang.contains("中文") || langDoc.contains("中文")
