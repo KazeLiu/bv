@@ -80,7 +80,7 @@ internal class VodCaptions(
                     status("识别中")
                     decoder = scope.launch(Dispatchers.IO) { feed() }
                 }
-                "lang.detected" -> status("识别中 · ${event.getString("lang").take(12)}")
+                "lang.detected" -> status("识别中 · ${kazeLanguage(event.getString("lang"))}")
                 "audio.ack" -> allowance.value = maxOf(allowance.value, event.getLong("consumed_frames") + window)
                 "subtitle.commit" -> {
                     val segment = event.getLong("segment_id")

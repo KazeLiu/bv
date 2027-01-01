@@ -127,7 +127,6 @@ import dev.aaa1115910.bv.util.DanmakuSmartFilterPolicy
 import dev.aaa1115910.bv.util.DeviceUtil
 import dev.aaa1115910.bv.util.MergedDanmakuEntry
 import dev.aaa1115910.bv.util.MutedSubtitlePolicy
-import dev.aaa1115910.bv.util.isChinese
 import dev.aaa1115910.bv.kaze.KazeSettings
 import dev.aaa1115910.bv.kaze.SharedVodAudio
 import dev.aaa1115910.bv.kaze.VodCaptions
@@ -4553,9 +4552,7 @@ class VideoPlayerV3ViewModel(
                 availableSubtitle.sortBy { it.id }
                 subtitleMetadataCid = cid
                 addKazeTrack()
-                if (kazeSettings?.auto == true && subtitleData.none {
-                        it.id != -1L && it.url.isNotBlank() && it.isChinese()
-                    }) {
+                if (kazeSettings?.shouldStart(subtitleData) == true) {
                     selectKaze()
                 } else {
                     enableMutedSubtitleIfAvailable()

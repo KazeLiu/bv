@@ -1,24 +1,14 @@
-# BV × KazeSpeech：点播实时字幕接口与开发分工
+# BV × KazeSpeech：点播实时字幕
 
-**交付对象：KazeSpeech 后端开发、BV Android 开发。** 第 1 节记录 KazeSpeech `b3f584f` 的现状，第 2、3 节是后端需要实现的 v1 契约，第 4 节说明 BV 客户端的接入方式，第 5 节供双方联调使用。
+## 1. 播放设置
 
-目标：B 站新视频还没有可用中文字幕时，用户可以边看边生成字幕。普通话直接听写，外语翻成简体中文，可同时显示原文。支持从历史位置起播、拖动进度和切换分 P，不等整段视频处理完。
+在手机或电视的「播放设置 → 风语实时字幕」中选择启用方式，填写 `ws://192.168.1.2:18080` 形式的局域网服务地址和 `AUTH_TOKEN`。也可以粘贴完整的直播或点播地址。修改地址后需重新输入令牌。保存后从下一个视频生效。
 
-**后端只新增一条 `/ws/vod` WebSocket 路由。** BV 在本机共享点播音轨，发送带视频时间戳的 PCM。后端按顺序识别、翻译，返回带起止时间的句子。BV 缓存结果，按播放器进度显示。后端不访问 B 站，不接收播放链接、Cookie 或账号，也不需要保存整片音频、生成字幕文件。
+- 默认关闭。「手动选择」在播放器字幕菜单中增加风语轨道。「缺少字幕时开启」优先检查与目标语言匹配的有效轨道，已有人工或 AI 字幕时不自动发送音频。仅原文时检查原声语言；自动检测原声时，只要有可用字幕就不自动启动。查询失败时仍可手动选择。
+- 可选双语（上译下原）、仅译文、仅原文。目标语言默认简体中文。仅原文和同语种使用 TinyASR 听写；其余由服务端的 Index-Translate-2B 翻译。原声语言可自动检测或指定已安装的语种。
+- 「检测连接」先确认点播接口返回 `channel.ready`。需要翻译时再检查 `/api/translation/status`，不发送音频。实际识别和翻译质量需在播放时确认。
 
-**数据路径：** B 站 CDN → BV 本机共享音频缓存 → 播放内核和字幕解码器分别读取 → 仅字幕解码器通过 WebSocket 发 PCM 到 KazeSpeech。字幕服务不需要提供音频代理或下载接口。
-
-## 1. 已有能力和缺口
-
-| KazeSpeech 现状（路径相对 `server/src/`） | 点播需要补什么 |
-| --- | --- |
-| `protocol.rs`、`ws.rs`：`/ws/translate` 已有分代切换、40 ms PCM 帧、草稿、定稿和译文。 | 复用帧格式与事件名。直播保留现有鉴权、发送节奏和优先最新一句的策略，点播独立协商，避免旧服务器忽略新字段后悄悄丢句。 |
-| `asr/mod.rs`：现有 `pts_ms` 来自触发输出的输入帧；自动识别语种时还会缓存并回放音频。 | 返回句子在视频中的真实起止时间。不能用收到结果的时刻、最后一帧时间或上一句结束时间推算。 |
-| `ws.rs` 的 `broadcast(64)` 仅容纳 2.56 秒音频；`Stream::next` 遇到落后会计数后跳过丢失帧。 | 允许比播放更快地送音频，队列满时通知客户端停发，而非覆盖旧帧。 |
-| `ws.rs` 翻译入队可能失败；`translator.rs::run` 会用新定稿取代在途翻译。 | 每条需要翻译的定稿都要得到译文或明确的逐句错误。 |
-| `Control` 只有 `channel.switch`，断开和切换走取消流程。 | 区分自然结束与取消。自然结束必须输出尾句并等翻译完成，拖动进度则立即放弃旧任务。 |
-
-已有 `GET /healthz` 可查识别语种，`GET /api/translation/status`、`GET /api/translation/languages` 可辅助展示翻译能力。后两者用 Bearer 鉴权。`live_sources` 按直播默认方向筛选，不是任意语对清单；以新连接的实际校验为准。`POST /api/translation/test` 是单条文本试译，不用作逐句生产接口。
+**数据路径：** B 站 CDN → BV 共享音频缓存 → 播放内核与字幕解码器分别读取。字幕解码器向指定的风语服务发送带视频时间戳的 PCM，不发送原播放地址、Cookie 或账号信息。风语将待译文本发送到配置的 Index 实例。
 
 ## 2. 后端接口契约（v1）
 
@@ -29,7 +19,7 @@
 一条连接一次处理一条音轨。文本消息用 UTF-8 JSON，一个消息一个对象。下例从视频 02:00 开始英译中：
 
 ```json
-{"type":"channel.switch","generation":1,"channel_name":"","source_lang":"en","target_lang":"zh-CN","transcribe_only":false,"translation_model":"auto"}
+{"type":"channel.switch","generation":1,"channel_name":"","source_lang":"en","target_lang":"zh-CN","transcribe_only":false}
 ```
 
 | 字段 | 规则 |
@@ -37,9 +27,8 @@
 | `generation` | 必填，正整数 u32；同一连接从 1 开始，每次切换递增。旧代的音频、结束消息和回包均忽略。 |
 | `channel_name` | 必填，沿用现有字段，BV 传空字符串。无需视频标题、aid、cid 或用户信息。 |
 | `source_lang` | 必填，使用已安装的识别语言码，如 `zh`、`en`、`ja`，或 `auto`。自动模式只在已安装的语种中辨识一次，不逐句切换。 |
-| `target_lang` | 必填，BV 首版传 `zh-CN`，听写也传，不能为 `auto`。 |
+| `target_lang` | 必填，BV 传所选语言，默认 `zh-CN`，听写也传，不能为 `auto`。 |
 | `transcribe_only` | 必填。只听写为 true；否则按语对翻译。识别为普通话且目标为简体中文时直接使用原文。 |
-| `translation_model` | 可选，默认 `auto`，沿用 `opus`、`m2m100` 本地选择。首版 BV 只传 `auto`，不请求草稿翻译。 |
 
 服务端接受本代、建好有界输入通道后回复：
 
@@ -128,7 +117,7 @@ BV 收到对应的 `channel.ready` 后才能发音频。它表示可以接收数
 
 | 级别 | 典型 `code` | BV 行为 |
 | --- | --- | --- |
-| 本代失败，`fatal:true` | `language_unavailable`、`language_detection_failed`、`translation_language_unsupported`、`translation_model_missing` | 停发，提示选择已装语种或仅听写；用户改选后开新代。 |
+| 本代失败，`fatal:true` | `language_unavailable`、`language_detection_failed`、`translation_language_unsupported` | 停发，提示选择已装语种或仅听写；用户改选后开新代。 |
 | 本代失败，`fatal:true` | `model_pool_busy`、`model_load_failed`、`invalid_frame`、`pts_discontinuity`、`window_exceeded`、`invalid_end` | 停止本代，不等 done，显示原因，不改变播放器状态。 |
 | 单句失败，`fatal:false`，必带 `segment_id` | `translation_timeout`、`translation_request_failed`、`empty_translation` 等 | 保留该句原文，继续后续句子，计入 `translation_failed`。 |
 
@@ -139,16 +128,14 @@ BV 收到对应的 `channel.ready` 后才能发音频。它表示可以接收数
 1. **时间轴。** 项目锁定的 [TinyASR Word 定义](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/src/lib.rs#L107-L120) 已有相对音频起点的秒数。对非空 Commit，在 `join` 前取首词 start、末词 end，分别乘 1000 取整，再加**当前识别 Session 第一份实际输入**的 `base_ms`。例如基准 120000，首词 0.32 秒，即 120320。保留原有文字拼接规则。
 2. **防止漂移。** 自动识别缓存记录第一帧 PTS，只能裁掉确认无声的前缀，裁掉 5 秒时基准同步加 5000，不能用检测完成时的 PTS。缓存到上限且有人声时提前尝试辨识，无法判断则明确报错，不得静默丢掉开场对白。普通 Commit 不重置基准；强制断句调用 [Session::finish](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/src/session.rs#L178-L209) 时，先以旧基准处理事件，再以新 Session 首样本重建基准。可暂留最新一帧到下一帧或 end 到来，避免把补零计入尾句。
 3. **连续讲话。** 点播所有语种与翻译引擎都要有断句上限。建议先在短暂停顿处分句，连续讲话最迟约 6 秒强制收尾，避免一直没有定稿。此数值为首轮调优起点，不是识别延迟承诺。
-4. **翻译。** 复用现有引擎、模型池、超时和上下文；点播每代独立 FIFO，先发原文再等待译文，不走直播的替换逻辑。队列关闭与正常排空分开处理。当前本地翻译共用一个执行名额，不能从 `MAX_SESSIONS` 推断实际吞吐量。
-5. **模型准备。** 按仓库 `docker/scripts/download-models.sh`，普通话听写用 `zh`；英译中用 `en en-zh`；日译中用 `ja translation` 并确认 M2M100 支持该方向。只安装 README 示例的英语组合不能覆盖普通话和日语。部署者核对实际模型清单。
+4. **翻译。** 点播按代排队，先发原文，逐句返回 Index 译文或明确错误；不走直播的新句替换逻辑。实际吞吐量取决于推理服务并发和设备性能。
+5. **部署。** 请参考 [KazeSpeech 部署说明](https://github.com/KazeLiu/kaze-speech#readme)，安装所需的 TinyASR 包和 Index 权重。
 
 ## 4. BV 客户端接入
 
-手机和电视：播放设置 → 风语实时字幕。默认关闭；启用后填写服务地址（例如 `ws://192.168.1.2:18080`）和访问令牌。BV 自动补齐 `/ws/vod`。检查连接只发送 `channel.switch`，收到 ready 即断开，不送音频。保存后重新打开视频，可手动选择风语，或开启「没有中文字幕时自动开启」。普通话听写可选 `zh`，英译中选 `en`，自动辨识选 `auto`。
-
 | 位置 | 改装内容 |
 | --- | --- |
-| `app/shared` 的 `VideoPlayerV3ViewModel.updateSubtitle`、`loadSubtitle` | 单独管理风语来源。B 站列表成功后会插入 `id=-1` 的“关闭”，应筛掉它和空 URL。默认手动启用，可另选“无可用中文字幕时自动启用”。人工中文或 AI 中文任一可用就不自动上传；仅外语字幕仍可补中文。查询失败不视为无字幕，保留手动入口。 |
+| `app/shared` 的 `VideoPlayerV3ViewModel.updateSubtitle`、`loadSubtitle` | 单独管理风语来源。B 站列表成功后会插入 `id=-1` 的“关闭”，应筛掉它和空 URL。自动模式按第 1 节的语言规则筛选。 |
 | `applyVodPlaybackSource`、`VodPlaybackSourceSelection`、`DashIndexProbe` | 启用风语功能时，由 BV 统一读取选定的独立 DASH 音轨，沿用 CDN、`PlaybackRequestHeaders` 及地址刷新策略。仅在 127.0.0.1 提供当前会话的音频 Range 地址给 Media3、VLC、MPV；VLC 的 MPD 和索引也使用共享数据源。字幕解码器读取同一缓存，不再单独访问 CDN。混流 DURL、无音轨或不支持解码时不影响正常播放。 |
 | `app/shared` 新增点播字幕会话 | 使用独立 WS 客户端，绑定播放会话、cid、连接实例与 generation。三种播放内核共用，不录麦克风、不截系统声音。送音频前先获得用户授权，只向配置的服务发送 PCM 和协议字段，不带 B 站 Cookie、播放链接、标题；不记录令牌。若启用外部翻译提供方，告知用户文本会由后端转发。 |
 | Mobile `SubtitleMenu`、TV `ClosedCaptionMenu` 及快捷开关 | 增加“风语实时字幕”、源语言、仅听写和双语选项。Mobile 过滤空 URL，不能伪造普通字幕地址走 BCC 下载。TV 无官方轨道也应能打开。手动关闭优先，不能被静音策略或 UP 主语言记忆重新开启；风语不写入官方字幕偏好。 |
@@ -174,19 +161,10 @@ BV 收到对应的 `channel.ready` 后才能发音频。它表示可以接收数
 
 后端交付时请附一个从非零 PTS 到 done 的脱敏消息记录，注明部署模型、并发数和实测处理速度。建议用同一段 60 秒连续讲话音频，分别记录冷启动首句耗时、热启动从首帧到 done 的耗时。**热态处理倍速 = 60 秒 ÷ 实际耗时秒数**；持续 1.5 倍速观看需要整条链路长期快于 1.5 倍。首播、跳转和模型冷启动可能赶不上第一句话，BV 不为字幕强制暂停视频。
 
-## 6. KazeSpeech 后端回执：BV 可按第 2 节接入
+## 6. 接入注意事项
 
-服务端源码已新增 `/ws/vod`，需部署含此路由的版本。原直播接口不提供点播语义。BV 不需要添加模型选择页，也不需要管理令牌。
+固定语种的冷加载会计入 12 秒检查超时和 15 秒播放等待时间。
 
-### BV 接入时注意
-
-- **检查连接**：已核对 BV 的 `KazeSocket.kt` 和 `VodCaptions.kt`。现有“收到 ready 即断开”可以保留。它验证点播接口可用，不代表自动语种、翻译方向或远端模型推理已验证。固定语种的首次冷加载也计入 BV 当前的 12 秒检查超时和 15 秒播放等待时间，联调时请单独记录。
 - **建连**：使用 `Authorization: Bearer <AUTH_TOKEN>`，不要把令牌放在查询参数里。每次重连从 `generation:1` 开始，切代严格递增。每代都要传布尔值 `transcribe_only`，等本代 `channel.ready` 才发送 PCM。固定语种首次载入可能较慢；自动模式先 ready，再返回辨识结果。全静音时可以直接 done，没有 `lang.detected`。
 - **发送**：按 ready 返回的窗口值计算额度，当前为 64。ACK 是累计消费数，通常每 8 帧一次，有不足 8 帧的新增消费时约 100 ms 确认。翻译慢时 ACK 可能暂停；接收、心跳、切代和 `stream.end` 都不能跟着停。暂停不要发 end；自然结束至少要有一帧，最后一帧补零，end_ms 填真实末尾。没有可发送的音频时直接关闭或切代。
 - **字幕**：只发定稿，不发草稿。以连接实例、代号和句号匹配回填。等待译文时显示原文；非致命错误保留原文。区间为视频绝对毫秒 `[start_ms, end_ms)`。切代时立即清空旧代待处理项，不等旧代 done，忽略已在网络中的旧回包。收到 `stream.done` 就可完成本代，不必再等 ACK。
-- **语言和模型**：建议首版保持 `target_lang:"zh-CN"`、`translation_model:"auto"`。普通话和仅听写不调用翻译。其余方向采用服务端管理页当前策略，允许 OPUS、M2M100、Index-Translate-2B 或已配置的兼容服务。模型策略按切代时的配置确定。若配置了外部翻译，识别文本可能转发到该服务。不要把 `live_sources` 当成点播开关。
-- **错误处理**：优先按 `fatal` 分支，不要依赖固定错误码列表。除第 2.5 节外，`invalid_channel` 表示开流字段不合规，`invalid_word_timing` 表示识别结果无法构成有效时间区间，`worker_failed` 表示处理任务异常结束，`translation_not_configured` 表示翻译服务未配置。以上整代错误均不再发 done；可用更大的代号重开。若连接已关闭，按新连接处理。
-
-### 验证进度
-
-后端 13 个点播单元测试通过，覆盖鉴权、窗口与定时 ACK、非零 PTS、静音前缀、短尾帧、切代与连接隔离、逐句翻译成功或失败、自然结束与取消。识别和翻译边界使用构造数据。本轮按约定只做单元测试；第 5 节的真实 WS 记录、部署模型与并发、冷启动首句、60 秒热态处理倍速和 BV 播放同步留到双方联调时记录。
