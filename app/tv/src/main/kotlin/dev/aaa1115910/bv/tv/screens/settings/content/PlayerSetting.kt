@@ -181,6 +181,23 @@ fun PlayerSetting(
                 )
             }
             item {
+                SettingListItem(
+                    title = "风语实时字幕", supportText = kazeSummary,
+                    onClick = { kazeOpen = true }
+                )
+            }
+            item {
+                SettingSwitchListItem(
+                    title = stringResource(R.string.settings_player_subtitle_smart_display_title),
+                    supportText = stringResource(R.string.settings_player_subtitle_smart_display_text),
+                    checked = subtitleSmartDisplay,
+                    onCheckedChange = {
+                        subtitleSmartDisplay = it
+                        Prefs.subtitleSmartDisplay = it
+                    }
+                )
+            }
+            item {
                 SettingListItemWithDialog(
                     title = "默认缓存画质",
                     supportText = "缓存时优先选择此画质；不可用时自动向下匹配",
@@ -364,23 +381,6 @@ fun PlayerSetting(
                     onCheckedChange = {
                         normalizeLoudness = it
                         Prefs.normalizeVodLoudness = it
-                    }
-                )
-            }
-            item {
-                SettingListItem(
-                    title = "风语实时字幕", supportText = kazeSummary,
-                    onClick = { kazeOpen = true }
-                )
-            }
-            item {
-                SettingSwitchListItem(
-                    title = stringResource(R.string.settings_player_subtitle_smart_display_title),
-                    supportText = stringResource(R.string.settings_player_subtitle_smart_display_text),
-                    checked = subtitleSmartDisplay,
-                    onCheckedChange = {
-                        subtitleSmartDisplay = it
-                        Prefs.subtitleSmartDisplay = it
                     }
                 )
             }

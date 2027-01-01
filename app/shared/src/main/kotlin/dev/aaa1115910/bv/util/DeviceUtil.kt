@@ -1,6 +1,7 @@
 package dev.aaa1115910.bv.util
 
 import android.app.UiModeManager
+import dev.aaa1115910.bv.BuildConfig
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -21,6 +22,7 @@ object DeviceUtil {
      * @return 如果是TV设备则返回true，否则返回false
      */
     fun isTvDevice(context: Context = BVApp.context): Boolean {
+        if (BuildConfig.FORCE_TV) return true
         // 方法1: 使用UiModeManager检查当前UI模式
         val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
         if (uiModeManager.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {

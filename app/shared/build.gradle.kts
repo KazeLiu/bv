@@ -18,6 +18,8 @@ android {
 
     defaultConfig {
         minSdk = AppConfiguration.minSdk
+        // Opt in on touch-enabled emulators or boxes that lack the Leanback feature.
+        buildConfigField("boolean", "FORCE_TV", providers.gradleProperty("bv.forceTv").orNull.toBoolean().toString())
         vectorDrawables {
             useSupportLibrary = true
         }

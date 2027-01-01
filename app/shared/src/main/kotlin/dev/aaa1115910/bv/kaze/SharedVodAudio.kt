@@ -30,6 +30,12 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
+// Ktor uses an exclusive end index, not a byte count. A seek can start
+// anywhere in a cached block, including after its midpoint.
+internal suspend fun ByteWriteChannel.writeAudioSlice(block: ByteArray, offset: Int, count: Int) {
+    writeFully(block, offset, offset + count)
+}
+
 /** One immutable DASH representation. The player, sidx probe and decoder share aligned ranges. */
 internal class SharedVodAudio(
     private val upstream: String,
@@ -187,7 +193,7 @@ internal class SharedVodAudio(
                     val block = withContext(Dispatchers.IO) { block(start) }
                     val local = (cursor - start).toInt()
                     val count = minOf((block.size - local).toLong(), bytes.last - cursor + 1).toInt()
-                    channel.writeFully(block, local, count)
+                    channel.writeAudioSlice(block, local, count)
                     channel.flush()
                     cursor += count
                 }

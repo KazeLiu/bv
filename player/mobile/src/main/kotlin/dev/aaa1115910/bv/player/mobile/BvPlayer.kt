@@ -85,6 +85,9 @@ private const val PICTURE_IN_PICTURE_DANMAKU_TEXT_SIZE_SCALE = 0.5f
 internal fun shouldResetPlaybackStartedState(previousCid: Long, currentCid: Long): Boolean =
     previousCid != 0L && currentCid != previousCid
 
+internal fun vodRetryPosition(playerMs: Long, displayedMs: Long): Long =
+    playerMs.takeIf { it > 0 } ?: displayedMs.coerceAtLeast(0L)
+
 private fun DanmakuConfig.invalidateTextSizeDependentState() {
     updateMeasure()
     updateLayout()
@@ -197,7 +200,8 @@ fun BvPlayer(
     var showLogs by remember { mutableStateOf(false) }
     var showBackToHistory by remember { mutableStateOf(false) }
     var isPlaying by rememberSaveable { mutableStateOf(false) }
-    var isError by remember { mutableStateOf(false) }
+    var isError by remember(videoPlayer) { mutableStateOf(false) }
+    var retryPosition by remember(videoPlayer) { mutableLongStateOf(0L) }
     var isBuffering by remember { mutableStateOf(false) }
     var exception by remember { mutableStateOf<Exception?>(null) }
 
@@ -256,6 +260,9 @@ fun BvPlayer(
         val currentVideoCid = videoPlayerConfigData.currentVideoCid
         if (shouldResetPlaybackStartedState(playbackStateCid, currentVideoCid)) {
             hasStartedPlaybackOnce = false
+            isError = false
+            exception = null
+            retryPosition = 0L
         }
         playbackStateCid = currentVideoCid
     }
@@ -486,7 +493,11 @@ fun BvPlayer(
 
     val videoPlayerListener = object : VideoPlayerListener {
         override fun onError(error: Exception) {
-            println("onError: $error")
+            if (!isLive) {
+                retryPosition = vodRetryPosition(videoPlayer.currentPosition, currentPosition)
+                isPlaying = false
+                isBuffering = false
+            }
             isError = true
             exception = (error.cause as? Exception) ?: error
         }
@@ -808,6 +819,21 @@ fun BvPlayer(
             onExitFullScreen = onExitFullScreen,
             onBack = onBack,
             onPlay = onPlay@{
+                // After a source timeout Media3 is idle: play() alone cannot resume it.
+                if (isError && !isLive) {
+                    isError = false
+                    exception = null
+                    isBuffering = true
+                    pendingDanmakuPlaySyncPosition = retryPosition
+                    try {
+                        videoPlayer.setInitialSeekPosition(retryPosition)
+                        videoPlayer.prepare()
+                        if (!isError) videoPlayer.start()
+                    } catch (error: Exception) {
+                        videoPlayerListener.onError(error)
+                    }
+                    return@onPlay
+                }
                 val shouldRequestManualPlayback =
                     !videoPlayerConfigData.autoPlay && !isLive && !hasStartedPlaybackOnce
                 if (!hasStartedPlaybackOnce) {

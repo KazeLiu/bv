@@ -1,6 +1,8 @@
 package dev.aaa1115910.bv.kaze
 
 import android.content.Context
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -115,10 +125,34 @@ internal class KazeOptions(
 }
 
 @Composable
+private fun Modifier.remoteFocus(round: Boolean = true): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val tracked = onFocusChanged { focused = it.hasFocus }
+    return if (!focused) tracked else tracked.border(
+        2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(if (round) 32.dp else 4.dp)
+    )
+}
+
+// Single-line text fields otherwise eat D-pad up/down on TV. Keep left/right for editing.
+@Composable
+private fun Modifier.fieldNavigation(): Modifier {
+    val focus = LocalFocusManager.current
+    return onPreviewKeyEvent { event ->
+        val direction = when (event.key) {
+            Key.DirectionUp -> FocusDirection.Previous
+            Key.DirectionDown -> FocusDirection.Next
+            else -> return@onPreviewKeyEvent false
+        }
+        if (event.type == KeyEventType.KeyDown) focus.moveFocus(direction)
+        true
+    }
+}
+
+@Composable
 private fun Choice(label: String, value: String, items: Map<String, String>, change: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().remoteFocus()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(label)
                 Text((items[value] ?: value) + " ▾")
@@ -126,7 +160,7 @@ private fun Choice(label: String, value: String, items: Map<String, String>, cha
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             items.forEach { (id, text) ->
-                DropdownMenuItem(text = { Text(if (id == value) "✓  $text" else text) }, onClick = {
+                DropdownMenuItem(modifier = Modifier.remoteFocus(round = false), text = { Text(if (id == value) "✓  $text" else text) }, onClick = {
                     open = false
                     change(id)
                 })
@@ -154,7 +188,12 @@ fun KazeSettingsDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("风语实时字幕") },
+        title = {
+            Column {
+                Text("风语实时字幕")
+                if (feedback.value.isNotEmpty()) Text(feedback.value, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("启用方式", activation, linkedMapOf(
@@ -172,26 +211,27 @@ fun KazeSettingsDialog(onDismiss: () -> Unit) {
                     OutlinedTextField(address, {
                         if (it.trim() != address.trim()) token = ""
                         address = it
-                    }, Modifier.fillMaxWidth(), label = { Text("风语服务地址") },
+                    }, Modifier.fillMaxWidth().fieldNavigation(), label = { Text("风语服务地址") },
                         placeholder = { Text("ws://192.168.1.2:18080") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
-                    OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth().fieldNavigation(),
                         label = { Text("访问令牌 · AUTH_TOKEN") }, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
-                    TextButton(enabled = !checking, onClick = {
+                    TextButton(modifier = Modifier.remoteFocus(), onClick = {
+                        if (checking) return@TextButton
+                        feedback.value = ""
                         val issue = options.problem()
                         if (issue != null) feedback.value = issue else scope.launch {
                             checking = true
                             try { feedback.value = checkKazeService(options) } finally { checking = false }
                         }
                     }) { Text(if (checking) "检测中…" else "检测连接") }
-                    if (feedback.value.isNotEmpty()) Text(feedback.value)
                     Text("启用字幕时，音频只发往指定服务。设置从下个视频生效。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
         confirmButton = {
-            Button(onClick = {
+            Button(modifier = Modifier.remoteFocus(), onClick = {
                 val issue = if (activation == "off") null else options.problem()
                 if (issue != null) feedback.value = issue else {
                     settings.save(activation, if (activation == "off") settings.options() else options)
@@ -199,6 +239,6 @@ fun KazeSettingsDialog(onDismiss: () -> Unit) {
                 }
             }) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(modifier = Modifier.remoteFocus(), onClick = onDismiss) { Text("取消") } }
     )
 }
